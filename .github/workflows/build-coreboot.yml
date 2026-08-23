@@ -1,0 +1,72 @@
+name: Build coreboot
+
+on:
+  push:
+    paths-ignore:
+      - '**.md'
+    branches:
+      - '**'
+  pull_request:
+    paths-ignore:
+      - '**.md'
+    branches:
+      - '**'
+  workflow_dispatch:
+
+    inputs:
+      flavour:
+        description: Target device config (e.g., coreboot-config-x230)
+        required: true
+        type: string
+
+jobs:
+  discover-configs:
+    runs-on: ubuntu-latest
+    outputs:
+      configs: ${{ steps.set-matrix.outputs.configs }}
+    steps:
+      - name: Fetch kernel config repo
+        run: |
+          git clone --branch dev --depth 1 https://github.com/bbusse/coreboot-config configs
+      - name: List config files
+        id: set-matrix
+        shell: bash
+        run: |
+          set -eu
+          configs=$(ls configs/coreboot-config-*)
+          configs_json=$(printf '%s\n' $configs | sed 's/configs\/coreboot-config-//' | jq -R . | jq -s . | tr -d '\n ')
+
+          # Logged because job outputs are not readable after the run, so a
+          # matrix that fails to expand cannot otherwise be diagnosed.
+          echo "discovered configs: ${configs_json}"
+
+          if [ -z "${configs_json}" ] || [ "${configs_json}" = "[]" ]; then
+            echo "no coreboot-config-* files found in the config repo" >&2
+            exit 1
+          fi
+
+          echo "configs=${configs_json}" >> "$GITHUB_OUTPUT"
+
+  container-build-push:
+    needs: discover-configs
+    uses: bbusse/github-workflows/.github/workflows/container-build-push.yml@dev
+    with:
+      image_name: 'coreboot-build'
+      image_platforms: linux/amd64
+      image_repository: 'ghcr.io/bbusse'
+      container_file: Containerfile
+      container_registry: 'ghcr'
+      container_push_to_registry: true
+
+  build-coreboot:
+    # discover-configs must be listed even though container-build-push
+    # already depends on it: the needs context only exposes direct
+    # dependencies, so the matrix below would otherwise read an empty
+    # value and the job could never be created.
+    needs: [discover-configs, container-build-push]
+    strategy:
+      matrix:
+        config: ${{ fromJson(needs.discover-configs.outputs.configs) }}
+    uses: bbusse/github-workflows/.github/workflows/build-coreboot.yml@dev
+    with:
+      config: ${{ matrix.config }}
